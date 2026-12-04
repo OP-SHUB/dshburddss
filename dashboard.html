@@ -1,244 +1,607 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>acw Token Server</title>
-    <link rel="stylesheet" href="style.css" />
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FP//FORGE · Identity Foundry</title>
+<link rel="stylesheet" href="/ui.css" />
 </head>
 <body>
 
-    <div class="wrapper">
+<div class="bg-grid"></div>
+<div class="bg-glow bg-glow-a"></div>
+<div class="bg-glow bg-glow-b"></div>
 
-        <!-- ===== BACKGROUND OVERLAY ===== -->
-        <div class="glass-bg"></div>
+<div class="shell">
 
-        <!-- ===== MAIN CONTAINER ===== -->
-        <div class="container">
-
-            <!-- ===== LEFT: STATS ===== -->
-            <aside class="stats-side">
-
-                <!-- Logo -->
-                <header class="logo">
-                    <i class="fas fa-code"></i>
-                    FRIEREN <span>acw Token</span>
-                    <span class="badge">v3.0</span>
-                </header>
-
-                <!-- Stats Grid -->
-                <section class="stats-grid" id="statsGrid">
-                    <div class="stat-card">
-                        <div class="value green" id="queueCount">0</div>
-                        <div class="label"><i class="fas fa-layer-group"></i> Queue</div>
-                    </div>
-                    <div class="stat-card">
-                        <div class="value blue" id="receivedCount">0</div>
-                        <div class="label"><i class="fas fa-download"></i> Received</div>
-                    </div>
-                    <div class="stat-card">
-                        <div class="value orange" id="servedCount">0</div>
-                        <div class="label"><i class="fas fa-check-circle"></i> Served</div>
-                    </div>
-                    <div class="stat-card">
-                        <div class="value pink" id="expiredCount">0</div>
-                        <div class="label"><i class="fas fa-clock"></i> Expired</div>
-                    </div>
-                </section>
-
-                <!-- Progress Bar -->
-                <section class="progress-section">
-                    <div class="label-row">
-                        <span><i class="fas fa-database"></i> Queue Capacity</span>
-                        <span id="queueProgressText">0 / 0</span>
-                    </div>
-                    <div class="progress-bar">
-                        <div class="fill" id="queueProgressFill" style="width: 0%"></div>
-                    </div>
-                </section>
-
-                <!-- Info Row -->
-                <div class="info-row">
-                    <span><i class="fas fa-stopwatch"></i> <strong id="uptime">0s</strong> uptime</span>
-                    <span><i class="fas fa-bolt"></i> <strong id="tokensPerMin">0</strong> /min</span>
-                    <span><i class="fas fa-chart-line"></i> <strong id="peakQueue">0</strong> peak</span>
-                </div>
-
-                <!-- API Endpoints -->
-                <footer class="api-endpoints">
-                    <h4><i class="fas fa-terminal"></i> API Endpoints</h4>
-                    <span class="endpoint"><span class="method">POST</span> /api/save-token</span>
-                    <span class="endpoint"><span class="method">GET</span> /api/get-token?proxy=...</span>
-                    <span class="endpoint"><span class="method">GET</span> /api/token/bulk?proxy=...&n=5</span>
-                    <span class="endpoint"><span class="method">GET</span> /api/status</span>
-                    <span class="endpoint"><span class="method">DELETE</span> /api/tokens</span>
-                </footer>
-
-            </aside>
-
-            <!-- ===== RIGHT: TOKENS ===== -->
-            <main class="tokens-side">
-
-                <!-- Header -->
-                <header class="tokens-header">
-                    <h3><i class="fas fa-list-ul"></i> Recent Tokens (proxy-bound)</h3>
-                    <span class="count" id="tokenCount"><i class="fas fa-layer-group"></i> 0</span>
-                </header>
-
-                <!-- Token List -->
-                <div class="tokens-list" id="tokenList">
-                    <div class="empty-state"><i class="fas fa-inbox"></i> No tokens</div>
-                </div>
-
-            </main>
-
-        </div>
-
-        <!-- ===== ANALYSIS SECTION ===== -->
-        <section class="analysis-section">
-
-            <!-- Header -->
-            <header class="analysis-header">
-                <h3><i class="fas fa-chart-pie"></i> Per-Proxy Queue</h3>
-                <span class="live-dot"><span></span> LIVE</span>
-            </header>
-
-            <!-- Per-proxy list -->
-            <div class="analysis-grid" id="proxyGrid">
-                <div class="empty-state"><i class="fas fa-inbox"></i> No proxies queued</div>
-            </div>
-
-        </section>
-
+  <!-- ══════════ TOP BAR ══════════ -->
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 48 48" fill="none"
+           stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+        <path d="M11 30c0-9 5.4-16 13-16s13 7 13 16" />
+        <path d="M16.5 31c0-6 3.2-11 7.5-11s7.5 5 7.5 11" />
+        <path d="M22 33c0-3.4 1.3-6 2-6s2 2.6 2 6" />
+        <path d="M13 35.5c3.2 3.2 6.6 5 11 5s7.8-1.8 11-5" />
+        <path d="M24 3v5M7 10l3.6 3.6M41 10l-3.6 3.6" />
+      </svg>
+      <div class="brand-text">
+        <h1>FP<span>//</span>FORGE</h1>
+        <p>identity foundry</p>
+      </div>
     </div>
+    <div class="topbar-right">
+      <span class="chip mono" id="buildChip" title="server build">build —</span>
+      <span class="chip live" id="connChip">
+        <i class="dot"></i><span id="connState">connecting</span>
+      </span>
+      <button class="icon-btn" id="settingsBtn" title="API token"
+              aria-label="API token">&#9881;</button>
+    </div>
+  </header>
 
-    <!-- ===== JAVASCRIPT ===== -->
-    <script>
+  <!-- ══════════ STAT TILES ══════════ -->
+  <section class="stats">
+    <article class="tile tile-ident">
+      <span class="tile-label">Identities received</span>
+      <strong class="tile-value" id="statIdentities">0</strong>
+      <span class="tile-hint">pushed to the broker</span>
+    </article>
+    <article class="tile tile-pool">
+      <span class="tile-label">Bases queued</span>
+      <strong class="tile-value" id="statPool">0 / 0</strong>
+      <span class="tile-hint" id="statPoolHint">distinct base keys</span>
+    </article>
+    <article class="tile tile-topo">
+      <span class="tile-label">Queued identities</span>
+      <strong class="tile-value" id="statIdentPool">0</strong>
+      <span class="tile-hint">ready to claim</span>
+    </article>
+    <article class="tile tile-up">
+      <span class="tile-label">Uptime</span>
+      <strong class="tile-value" id="statUptime">0s</strong>
+      <span class="tile-hint">since process start</span>
+    </article>
+  </section>
 
-        function animateCircle(element, percentage) {
-            const circumference = 314.16;
-            const offset = circumference - (percentage / 100) * circumference;
-            element.style.strokeDashoffset = offset;
-            element.style.transition = 'stroke-dashoffset 1s ease-in-out';
-        }
+  <main class="grid">
 
-        function renderProxyGrid(perProxy, ttl) {
-            const grid = document.getElementById('proxyGrid');
-            if (!perProxy || perProxy.length === 0) {
-                grid.innerHTML = '<div class="empty-state"><i class="fas fa-inbox"></i> No proxies queued</div>';
-                return;
-            }
-            const ttlSec = ttl || 600;
-            let html = '';
-            perProxy.forEach(p => {
-                const pct = Math.min((p.count / 20) * 100, 100);
-                const agePct = Math.min((p.oldest_age / ttlSec) * 100, 100);
-                const color = agePct < 60 ? '#48c9b0' : (agePct < 90 ? '#f1c40f' : '#e74c3c');
-                const host = (p.proxy || '').replace(/^https?:\/\//, '').split('@').pop();
-                html += `
-                    <article class="analysis-card proxy-card">
-                        <div class="proxy-host"><i class="fas fa-network-wired"></i> ${host}</div>
-                        <div class="proxy-meta">
-                            <span><i class="fas fa-layer-group"></i> ${p.count} queued</span>
-                            <span style="color:${color}">
-                                <i class="fas fa-clock"></i> oldest ${p.oldest_age}s</span>
-                        </div>
-                        <div class="progress-bar proxy-bar">
-                            <div class="fill" style="width: ${pct}%"></div>
-                        </div>
-                    </article>`;
-            });
-            grid.innerHTML = html;
-        }
+    <!-- ══════════ MINT ══════════ -->
+    <section class="panel mint-panel">
+      <header class="panel-head">
+        <h2><span class="accent"></span> Claim Identities</h2>
+        <span class="panel-meta" id="mintMeta">pull from the broker queue</span>
+      </header>
 
-        function fetchData() {
+      <div class="form-row">
+        <label class="field grow">
+          <span>Base profile</span>
+          <select id="baseSelect">
+            <option value="">— any base —</option>
+          </select>
+        </label>
+        <label class="field narrow">
+          <span>Count</span>
+          <input id="mintCount" type="number" min="1" max="5000" value="6" />
+        </label>
+        <label class="field narrow">
+          <span>Seed <em>optional</em></span>
+          <input id="mintSeed" type="number" placeholder="random" />
+        </label>
+      </div>
 
-            fetch('/api/status')
-                .then(response => response.json())
-                .then(data => {
+      <div class="btn-row">
+        <button class="btn primary" id="mintBtn">Claim identities</button>
+        <button class="btn ghost" id="enumBtn">Peek queue</button>
+      </div>
 
-                    document.getElementById('queueCount').textContent = data.queue_size;
-                    document.getElementById('receivedCount').textContent = data.total_received;
-                    document.getElementById('servedCount').textContent = data.total_served;
-                    document.getElementById('expiredCount').textContent = data.total_expired;
-                    document.getElementById('uptime').textContent = data.uptime_seconds + 's';
-                    document.getElementById('tokensPerMin').textContent = data.tokens_per_minute;
-                    document.getElementById('peakQueue').textContent = data.peak_queue;
-                    document.getElementById('tokenCount').innerHTML =
-                        '<i class="fas fa-layer-group"></i> ' + data.queue_size;
+      <div class="fp-results" id="mintResults">
+        <div class="empty-state">
+          <span class="empty-glyph">&#9670;</span>
+          Claim a batch to inspect complete wire identities
+          <small>base + permuted JA3 + rotated JA4 + coherent UA</small>
+        </div>
+      </div>
+    </section>
 
-                    const peak = data.peak_queue || 1;
-                    const pct = Math.min((data.queue_size / peak) * 100, 100);
-                    document.getElementById('queueProgressFill').style.width = pct + '%';
-                    document.getElementById('queueProgressText').textContent =
-                        data.queue_size + ' / ' + peak;
+    <!-- ══════════ STREAM ══════════ -->
+    <section class="panel stream-panel">
+      <header class="panel-head">
+        <h2><span class="accent accent-lime"></span> Live Queue Feed</h2>
+        <span class="panel-meta mono" id="streamCount">0 in feed</span>
+      </header>
 
-                    renderProxyGrid(data.per_proxy, data.token_ttl_seconds);
+      <div class="stream-controls">
+        <label class="field narrow">
+          <span>Interval (s)</span>
+          <input id="streamInterval" type="number" min="0" max="60"
+                 step="0.25" value="1" />
+        </label>
+        <button class="btn primary" id="streamToggle">Start stream</button>
+        <button class="btn ghost" id="streamClear">Clear</button>
+      </div>
 
-                    const tokenList = document.getElementById('tokenList');
+      <div class="stream-feed" id="streamFeed">
+        <div class="empty-state">
+          <span class="empty-glyph">&#187;</span>
+          Live SSE feed — newest queued identities first
+        </div>
+      </div>
 
-                    if (data.recent_tokens && data.recent_tokens.length > 0) {
+      <div class="stream-foot">
+        <span class="legend-dot"></span> newest first · capped at 60 rows
+      </div>
+    </section>
 
-                        let html = '';
-                        data.recent_tokens.forEach(item => {
+    <!-- ══════════ POOL ══════════ -->
+    <section class="panel pool-panel">
+      <header class="panel-head">
+        <h2><span class="accent accent-violet"></span> Queued Bases</h2>
+        <span class="panel-meta mono" id="poolLegend">—</span>
+      </header>
+      <div class="pool-grid" id="poolGrid">
+        <div class="empty-state small">Loading base profiles…</div>
+      </div>
+      <div class="stream-foot">
+        <span class="legend-dot"></span> queued
+        · click a base to pin the claim filter
+      </div>
+    </section>
 
-                            const age = item.age;
-                            const ttlSec = data.token_ttl_seconds || 600;
-                            const agePct = (age / ttlSec) * 100;
-                            let color, status, icon;
+    <!-- ══════════ API SURFACE ══════════ -->
+    <section class="panel api-panel">
+      <header class="panel-head">
+        <h2><span class="accent accent-blue"></span> Endpoint Deck</h2>
+        <span class="panel-meta mono" id="apiMeta">GET /api/info</span>
+      </header>
+      <p class="api-sub">
+        Every route this server exposes. <b>token</b> routes need
+        <code>Authorization: Bearer &lt;token&gt;</code> (or
+        <code>X-API-Token</code> / <code>?token=</code>); <b>public</b> routes
+        are the dashboard shell only. The generator pushes identities to
+        <code>POST /api/send</code>; consumers claim them at
+        <code>GET|POST /api/fingerprint</code> and stream from
+        <code>GET /api/stream</code>.
+      </p>
+      <div class="api-list" id="apiList">
+        <div class="empty-state small">Loading endpoint map…</div>
+      </div>
+    </section>
 
-                            if (agePct < 60) {
-                                color = '#48c9b0';
-                                status = 'Fresh';
-                                icon = '<i class="fas fa-check-circle" style="color:#48c9b0"></i>';
-                            } else if (agePct < 90) {
-                                color = '#f1c40f';
-                                status = 'Aging';
-                                icon = '<i class="fas fa-clock" style="color:#f1c40f"></i>';
-                            } else {
-                                color = '#e74c3c';
-                                status = 'Expiring';
-                                icon = '<i class="fas fa-exclamation-circle" style="color:#e74c3c"></i>';
-                            }
+  </main>
 
-                            const host = (item.proxy || '').replace(/^https?:\/\//, '').split('@').pop();
+  <footer class="foot">
+    <span>FP//FORGE · stdlib API server</span>
+    <span class="foot-links">
+      <a href="/api/info" target="_blank" rel="noreferrer">/api/info</a>
+      <a href="/api/health" target="_blank" rel="noreferrer">/api/health</a>
+      <a href="/api/bases" target="_blank" rel="noreferrer">/api/bases</a>
+    </span>
+  </footer>
+</div>
 
-                            html += `
-                                <div class="token-row">
-                                    <span class="token-text" style="color:${color}">${item.token}</span>
-                                    <span class="token-meta">
-                                        <span class="token-age">
-                                            <i class="fas fa-network-wired"></i> ${host}
-                                        </span>
-                                        <span class="token-age"><i class="fas fa-clock"></i> ${age}s</span>
-                                        <span class="token-status" style="color:${color}">${icon} ${status}</span>
-                                    </span>
-                                </div>
-                            `;
+<!-- ══════════ TOKEN DIALOG ══════════ -->
+<dialog id="tokenDialog" class="dialog">
+  <form id="tokenForm" method="dialog">
+    <h3>API token</h3>
+    <p>Required only when the server was started with a token. It is stored
+       in this browser's localStorage and sent as a Bearer header.</p>
+    <label class="field">
+      <span>Token</span>
+      <input id="tokenInput" type="password" autocomplete="off"
+             placeholder="paste token" />
+    </label>
+    <div class="btn-row">
+      <button class="btn primary" value="save" id="tokenSave">Save</button>
+      <button class="btn ghost" value="cancel">Cancel</button>
+      <button class="btn ghost danger-text" type="button" id="tokenClear">
+        Clear
+      </button>
+    </div>
+  </form>
+</dialog>
 
-                        });
+<div class="toast" id="toast"></div>
 
-                        tokenList.innerHTML = html;
+<script>
+"use strict";
 
-                    } else {
+/* ───────────────────────── small helpers ───────────────────────── */
+const $ = (sel, root = document) => root.querySelector(sel);
+const state = {
+  token: localStorage.getItem("fp_token") || "",
+  bases: [],
+  healthy: new Set(),
+  lastMinted: [],
+  streamCtrl: null,
+  streamRows: 0,
+  promptedToken: false,
+};
 
-                        tokenList.innerHTML =
-                            '<div class="empty-state"><i class="fas fa-inbox"></i> No tokens</div>';
+const esc = (v) => String(v == null ? "" : v)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-                    }
+const fmt = (n) => Number(n || 0).toLocaleString("en-US");
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
-                })
-                .catch(error => {
-                    console.error('Error fetching data:', error);
-                });
+/* The deployed broker serves JSON under /api; bare aliases also exist. */
+const API_BASE = "/api";
+const apiURL = (path) =>
+  path.startsWith(API_BASE) ? path : API_BASE + path;
 
-        }
+function fmtDuration(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m ${s}s`;
+  return `${s}s`;
+}
 
-        fetchData();
-        setInterval(fetchData, 2000);
+let toastTimer = null;
+function toast(msg, kind = "info") {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.className = "toast show " + kind;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = "toast"; }, 3800);
+}
 
-    </script>
+function authHeaders(extra = {}) {
+  return state.token
+    ? Object.assign({ "Authorization": "Bearer " + state.token }, extra)
+    : extra;
+}
 
+async function api(path, opts = {}) {
+  opts.headers = authHeaders(opts.headers || {});
+  const res = await fetch(apiURL(path), opts);
+  if (!res.ok) {
+    let detail = "";
+    try { detail = (await res.text()).slice(0, 180); } catch (e) { /* ignore */ }
+    const err = new Error(`HTTP ${res.status}${detail ? " · " + detail : ""}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
+/* ───────────────────────── health / stats ───────────────────────── */
+function setConn(ok, label) {
+  const chip = $("#connChip");
+  chip.classList.toggle("ok", !!ok);
+  chip.classList.toggle("bad", ok === false);
+  $("#connState").textContent = label || (ok ? "online" : "offline");
+}
+
+async function refreshHealth() {
+  try {
+    const h = await api("/health");
+    const m = /r\d+$/.exec(h.build || "");
+    $("#buildChip").textContent = m ? m[0] : (h.build || "—");
+    $("#buildChip").title = h.build || "";
+    $("#statIdentities").textContent = fmt(h.fingerprints_emitted);
+    $("#statPool").textContent = fmt(h.pool.bases);
+    $("#statPoolHint").textContent = "distinct base keys";
+    $("#statIdentPool").textContent = fmt(h.identity_pool);
+    $("#statUptime").textContent = fmtDuration(h.uptime_s);
+    setConn(true, "online");
+  } catch (e) {
+    if (e.status === 401) {
+      setConn(false, "token required");
+      if (!state.promptedToken) { state.promptedToken = true; openToken(); }
+    } else {
+      setConn(false, "offline");
+    }
+  }
+}
+
+/* ───────────────────────── pool ───────────────────────── */
+async function loadBases() {
+  try {
+    const [all, healthy] = await Promise.all([
+      api("/bases"),
+      api("/bases?healthy=1").catch(() => ({ bases: [] })),
+    ]);
+    state.bases = all.bases || [];
+    state.healthy = new Set(healthy.bases || []);
+    const sel = $("#baseSelect");
+    const current = sel.value;
+    sel.innerHTML = '<option value="">— whole pool (round-robin) —</option>' +
+      state.bases.map((b) =>
+        `<option value="${esc(b)}">${esc(b)}</option>`).join("");
+    if (state.bases.includes(current)) sel.value = current;
+    renderPool();
+  } catch (e) { /* health() reports auth/offline */ }
+}
+
+function renderPool() {
+  const grid = $("#poolGrid");
+  if (!state.bases.length) {
+    grid.innerHTML = '<div class="empty-state small">No bases loaded</div>';
+    return;
+  }
+  grid.innerHTML = state.bases.map((b) => {
+    const ok = state.healthy.has(b);
+    return `<button type="button" class="base-pill ${ok ? "" : "benched"}"
+      data-base="${esc(b)}" title="${esc(b)} · ${ok ? "healthy" : "benched"}">
+      <i></i>${esc(b)}</button>`;
+  }).join("");
+  $("#poolLegend").textContent =
+    `${state.healthy.size} / ${state.bases.length} healthy`;
+}
+
+$("#poolGrid").addEventListener("click", (ev) => {
+  const pill = ev.target.closest("[data-base]");
+  if (!pill) return;
+  $("#baseSelect").value = pill.dataset.base;
+  $("#baseSelect").scrollIntoView({ behavior: "smooth", block: "center" });
+  toast(`Pinned base ${pill.dataset.base}`);
+});
+
+/* ───────────────────────── endpoint deck ───────────────────────── */
+const API_FALLBACK = [
+  { method: "GET", path: "/", desc: "HTML dashboard (this page)" },
+  { method: "GET", path: "/api/info", desc: "JSON service map" },
+  { method: "GET", path: "/api/health", desc: "build, uptime, queue health, stats" },
+  { method: "GET", path: "/api/bases", desc: "queued base keys" },
+  { method: "POST", path: "/api/send", desc: "generator pushes identities" },
+  { method: "GET|POST", path: "/api/fingerprint", desc: "claim queued identities" },
+  { method: "GET", path: "/api/fingerprints", desc: "peek queued identities" },
+  { method: "GET", path: "/api/stream", desc: "SSE feed of queued identities" },
+];
+
+const PUBLIC_PATHS = new Set(["/", "/ui.css", "/favicon.ico", "/dashboard"]);
+
+function parseEndpointKey(key) {
+  const sp = key.indexOf(" ");
+  const rawMethod = sp < 0 ? "GET" : key.slice(0, sp);
+  const path = sp < 0 ? key : key.slice(sp + 1).trim();
+  return { method: rawMethod.replace(/\|/g, "/"), path };
+}
+
+function renderApiList(rows) {
+  const box = $("#apiList");
+  if (!rows.length) {
+    box.innerHTML = '<div class="empty-state small">No endpoints advertised</div>';
+    return;
+  }
+  box.innerHTML = rows.map((r) => {
+    const base = r.path.split("?")[0];
+    const auth = PUBLIC_PATHS.has(base) ? "public" : "token";
+    const mcls = r.method.includes("/") ? "m-multi"
+      : (r.method === "POST" ? "m-post" : "m-get");
+    return `<div class="api-row">
+      <span class="api-method ${mcls}">${esc(r.method)}</span>
+      <span class="api-path mono">${esc(r.path)}</span>
+      <span class="api-desc">${esc(r.desc)}</span>
+      <span class="api-auth ${auth}">${auth}</span>
+    </div>`;
+  }).join("");
+  $("#apiMeta").textContent = `${rows.length} routes · GET /api/info`;
+}
+
+async function loadApiMap() {
+  let rows = [];
+  try {
+    const map = await api("/info");
+    rows = Object.entries(map.endpoints || {}).map(([key, desc]) => {
+      const { method, path } = parseEndpointKey(key);
+      return { method, path, desc };
+    });
+  } catch (e) { /* no token yet: keep the static fallback */ }
+  renderApiList(rows.length ? rows : API_FALLBACK);
+}
+
+/* ───────────────────────── mint / enumerate ───────────────────────── */
+function sigChips(order) {
+  return (order || []).map((s, i) =>
+    `<span class="sig-chip" title="${esc(s)}">${i + 1}</span>`).join("");
+}
+
+function fpCard(fp, idx) {
+  const ua = fp.user_agent || "profile default UA";
+  return `<article class="fp-card">
+    <div class="fp-top">
+      <span class="fp-key">${esc(fp.key)}</span>
+      <button class="mini-btn" data-copy="${idx}" title="Copy identity JSON">
+        copy</button>
+    </div>
+    <div class="fp-sig">
+      <span class="fp-sig-label">JA4 order</span>
+      <span class="sig-chips">${sigChips(fp.sig_order)}</span>
+    </div>
+    <div class="fp-ua" title="${esc(ua)}">${esc(ua)}</div>
+  </article>`;
+}
+
+function renderIdentities(fps) {
+  state.lastMinted = fps || [];
+  const box = $("#mintResults");
+  if (!state.lastMinted.length) {
+    box.innerHTML = '<div class="empty-state small">No identities returned</div>';
+    return;
+  }
+  box.innerHTML = state.lastMinted.map(fpCard).join("");
+  $("#mintMeta").textContent =
+    `${state.lastMinted.length} identities · ${state.lastMinted[0].base} → ` +
+    `${state.lastMinted[state.lastMinted.length - 1].base}`;
+}
+
+$("#mintResults").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("[data-copy]");
+  if (!btn) return;
+  const fp = state.lastMinted[Number(btn.dataset.copy)];
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(fp, null, 2));
+    toast("Identity JSON copied");
+  } catch (e) { toast("Clipboard blocked by the browser", "warn"); }
+});
+
+async function mintIdentities() {
+  const btn = $("#mintBtn");
+  const count = clamp(parseInt($("#mintCount").value, 10) || 1, 1, 5000);
+  const base = $("#baseSelect").value || null;
+  const seedRaw = $("#mintSeed").value.trim();
+  const body = { count };
+  if (base) body.base = base;
+  if (seedRaw !== "") body.seed = Number(seedRaw);
+  btn.disabled = true; btn.textContent = "Claiming…";
+  try {
+    const res = await api("/fingerprint", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    renderIdentities(res.fingerprints || []);
+    toast(`${res.count} identit${res.count === 1 ? "y" : "ies"} claimed`);
+    refreshHealth();
+  } catch (e) { toast("Claim failed: " + e.message, "bad"); }
+  finally { btn.disabled = false; btn.textContent = "Claim identities"; }
+}
+
+async function enumeratePool() {
+  const btn = $("#enumBtn");
+  const limit = clamp(parseInt($("#mintCount").value, 10) || 12, 1, 5000);
+  const base = $("#baseSelect").value || null;
+  btn.disabled = true; btn.textContent = "Peeking…";
+  try {
+    const q = `/fingerprints?limit=${limit}` +
+      (base ? `&base=${encodeURIComponent(base)}` : "");
+    const res = await api(q);
+    renderIdentities(res.fingerprints || []);
+    toast(`Peeked ${res.count} identities`);
+  } catch (e) { toast("Peek failed: " + e.message, "bad"); }
+  finally { btn.disabled = false; btn.textContent = "Peek queue"; }
+}
+
+/* ───────────────────────── SSE reader (fetch, token-safe) ───────────── */
+async function readSSE(res, onEvent) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true }).replace(/\r/g, "");
+    let cut;
+    while ((cut = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      let event = "message";
+      const data = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data.push(line.slice(5).trim());
+      }
+      let payload = {};
+      try { payload = JSON.parse(data.join("\n") || "{}"); }
+      catch (e) { /* keep {} */ }
+      onEvent(event, payload);
+    }
+  }
+}
+
+/* ───────────────────────── live identity stream ───────────────────── */
+function setStreamUI(running) {
+  const btn = $("#streamToggle");
+  btn.textContent = running ? "Stop stream" : "Start stream";
+  btn.classList.toggle("danger", running);
+  btn.classList.toggle("primary", !running);
+}
+
+function addStreamEvent(seq, fp) {
+  const feed = $("#streamFeed");
+  if (state.streamRows === 0) feed.innerHTML = "";
+  const row = document.createElement("div");
+  row.className = "feed-row";
+  const time = new Date().toLocaleTimeString([], { hour12: false });
+  row.innerHTML = `<span class="feed-seq">#${seq}</span>
+    <span class="feed-key">${esc(fp.key)}</span>
+    <span class="feed-sig">${esc((fp.sig_order || []).slice(0, 2).join(" → "))}…</span>
+    <span class="feed-time">${time}</span>`;
+  row.title = JSON.stringify(fp, null, 2);
+  feed.prepend(row);
+  state.streamRows += 1;
+  while (feed.children.length > 60) feed.lastElementChild.remove();
+  $("#streamCount").textContent = `${state.streamRows} in feed`;
+}
+
+async function toggleStream() {
+  if (state.streamCtrl) {
+    state.streamCtrl.abort();
+    return;
+  }
+  const interval = clamp(
+    parseFloat($("#streamInterval").value) || 0, 0, 60);
+  const ctrl = new AbortController();
+  state.streamCtrl = ctrl;
+  setStreamUI(true);
+  try {
+    const res = await fetch(
+      apiURL(`/stream?count=0&interval=${interval}`), {
+        headers: authHeaders(), signal: ctrl.signal,
+      });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    await readSSE(res, (ev, obj) => {
+      if (ev === "fingerprint") addStreamEvent(obj.seq, obj.fingerprint);
+      else if (ev === "error") toast(obj.error, "bad");
+    });
+  } catch (e) {
+    if (e.name !== "AbortError") toast("Stream failed: " + e.message, "bad");
+  } finally {
+    state.streamCtrl = null;
+    setStreamUI(false);
+  }
+}
+
+/* ───────────────────────── token dialog ───────────────────────── */
+function openToken() {
+  $("#tokenInput").value = state.token;
+  const dlg = $("#tokenDialog");
+  if (!dlg.open) dlg.showModal();
+}
+
+function saveToken(value) {
+  state.token = (value || "").trim();
+  if (state.token) localStorage.setItem("fp_token", state.token);
+  else localStorage.removeItem("fp_token");
+  state.promptedToken = false;
+  toast(state.token ? "Token saved" : "Token cleared");
+  refreshHealth();
+  loadBases();
+  loadApiMap();
+}
+
+$("#tokenDialog").addEventListener("close", () => {
+  if ($("#tokenDialog").returnValue === "save") {
+    saveToken($("#tokenInput").value);
+  }
+});
+$("#tokenClear").addEventListener("click", () => {
+  saveToken("");
+  const dlg = $("#tokenDialog");
+  if (dlg.open) dlg.close("cancel");
+});
+$("#settingsBtn").addEventListener("click", openToken);
+
+/* ───────────────────────── wiring ───────────────────────── */
+$("#mintBtn").addEventListener("click", mintIdentities);
+$("#enumBtn").addEventListener("click", enumeratePool);
+$("#streamToggle").addEventListener("click", toggleStream);
+$("#streamClear").addEventListener("click", () => {
+  state.streamRows = 0;
+  $("#streamCount").textContent = "0 in feed";
+  $("#streamFeed").innerHTML =
+    '<div class="empty-state"><span class="empty-glyph">&#187;</span>' +
+    "Live SSE feed — newest queued identities first</div>";
+});
+refreshHealth();
+loadBases();
+loadApiMap();
+setInterval(refreshHealth, 3000);
+setInterval(loadBases, 15000);
+</script>
 </body>
 </html>
