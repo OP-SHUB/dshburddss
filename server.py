@@ -1,466 +1,501 @@
-#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""server.py — FP//FORGE dashboard-only fingerprint broker (Vercel-ready).
+
+Five-file package:
+
+    server.py     this FastAPI app (also the Vercel entrypoint)
+    index.html    dashboard markup
+    ui.css        dashboard stylesheet
+    requirements.txt
+    vercel.json   routes every request to server.py
+
+A separate generator (`fingerprint_gen.py --send-url .../api/send`) pushes
+fresh identities here; this process stores them FIFO and hands them to
+vmbackup / the bot via `/api/fingerprint`. No account checking here.
+
+Routes (both `/api/...` and bare aliases work):
+
+    GET  /                 dashboard shell (public)
+    GET  /ui.css           dashboard stylesheet (public)
+    GET  /api/info         JSON service map
+    GET  /api/health       build, uptime, queue stats
+    GET  /api/bases        base keys currently queued
+    POST /api/send         generator pushes identities here
+    GET  /api/fingerprints peek queued identities (non-destructive)
+    GET|POST /api/fingerprint  claim identities (FIFO, destructive)
+    GET  /api/stream       SSE feed of recent identities
+
+Auth: when `FP_SERVER_TOKEN` is set, send it as `Authorization: Bearer <t>`,
+`X-API-Token: <t>` or `?token=<t>`. The dashboard shell is always public.
+
+Shared state: Vercel Functions are multi-instance, so set
+`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` for a real deployment.
+Without them the queue is in-memory and only correct for one process.
 """
-acw_sc__v2 token server (replaces the CN31 slider-token server).
-
-The current checker uses pure-request acw_sc__v2 tokens produced by
-mass_token_solver.py, each of which is BOUND to the sticky proxy exit that
-solved it. A token is only valid when replayed through that SAME proxy, and
-it lives ~600s (measured: 1006 requests / ~600s before re-challenge).
-
-Token line format (matches tokens.txt):
-    proxy|acw_tc|acw_sc__v2
-
-The server keeps a per-proxy queue, enforces the real TTL, and serves tokens
-only to clients asking for the exact sticky proxy that owns them.
-
-Endpoints:
-    POST /api/save-token   {proxy, token, acw_tc} or {line}
-    GET  /api/get-token?proxy=...      (consumes one matching token)
-    GET  /api/token/bulk?n=5&proxy=...
-    GET  /api/status
-    DELETE /api/tokens
-    GET  /health
-"""
+import hmac
+import json
 import os
-import re
-import time
 import threading
-import argparse
+import time
+import urllib.request
 from collections import deque
-from datetime import datetime
-from flask import Flask, jsonify, request, render_template, send_from_directory
-from flask_cors import CORS
 
-app = Flask(__name__, template_folder=".", static_folder=".")
-CORS(app)
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
-# Measured acw token ceiling: ~600s. Store with margin.
-DEFAULT_TTL = 600
-TOKEN_DIR = os.path.join(os.path.sep, "tmp", "acw_tokens")
-LIVE_FILE = os.path.join(TOKEN_DIR, "live_tokens.txt")
-SERVED_FILE = os.path.join(TOKEN_DIR, "served_tokens.txt")
-EXPIRED_FILE = os.path.join(TOKEN_DIR, "expired_tokens.txt")
-RECEIVED_COUNT_FILE = os.path.join(TOKEN_DIR, "received_count.txt")
-SERVED_COUNT_FILE = os.path.join(TOKEN_DIR, "served_count.txt")
-
-os.makedirs(TOKEN_DIR, exist_ok=True)
-
-TOKEN_TTL = DEFAULT_TTL
-_file_lock = threading.Lock()
+START = time.time()
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAX_BATCH = int(os.environ.get("FP_MAX_BATCH", "5000") or 5000)
+TOKEN = (os.environ.get("FP_SERVER_TOKEN") or "").strip()
 
 
-def _append_file(path, line):
-    with _file_lock:
-        with open(path, "a") as f:
-            f.write(line + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+# ── stores ─────────────────────────────────────────────────────────────────
+class MemoryStore(object):
+    kind = "memory"
+
+    def __init__(self, maxlen=200000):
+        self._lock = threading.Lock()
+        self._items = deque(maxlen=maxlen)
+        self.received = 0
+
+    def add(self, items):
+        with self._lock:
+            for it in items:
+                self._items.append(it)
+                self.received += 1
+        return len(items)
+
+    def take(self, n, base=None):
+        out = []
+        with self._lock:
+            if base:
+                for it in list(self._items):
+                    if len(out) >= n:
+                        break
+                    if it.get("base") == base:
+                        self._items.remove(it)
+                        out.append(it)
+            else:
+                for _ in range(min(n, len(self._items))):
+                    out.append(self._items.popleft())
+        return out
+
+    def peek(self, limit, base=None):
+        with self._lock:
+            items = list(self._items)
+        if base:
+            items = [it for it in items if it.get("base") == base]
+        return list(reversed(items[-limit:]))
+
+    def bases(self):
+        with self._lock:
+            return sorted({it.get("base") for it in self._items
+                           if it.get("base")})
+
+    def total(self):
+        with self._lock:
+            return self.received
+
+    def __len__(self):
+        with self._lock:
+            return len(self._items)
 
 
-def _write_count(path, count):
-    with _file_lock:
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(str(count))
-        os.replace(tmp, path)
+class UpstashStore(object):
+    """Redis-list store over Upstash's HTTP REST API (no SDK needed)."""
 
+    kind = "upstash"
 
-def _read_count(path):
-    with _file_lock:
+    def __init__(self, url, token, key=None, maxlen=200000):
+        self.url = url.rstrip("/")
+        self.token = token
+        self.key = key or os.environ.get("FP_STORE_KEY", "fp:queue")
+        self.maxlen = maxlen
+
+    def _cmd(self, *args):
+        data = json.dumps([str(a) for a in args]).encode("utf-8")
+        req = urllib.request.Request(
+            self.url, data=data, method="POST",
+            headers={"Authorization": "Bearer " + self.token,
+                     "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            obj = json.loads(r.read().decode("utf-8"))
+        if obj.get("error"):
+            raise RuntimeError("upstash: %s" % obj["error"])
+        return obj.get("result")
+
+    def add(self, items):
+        if not items:
+            return 0
+        payload = [json.dumps(it) for it in items]
+        self._cmd("LPUSH", self.key, *payload)
+        self._cmd("LTRIM", self.key, 0, self.maxlen - 1)
+        self._cmd("INCRBY", self.key + ":received", str(len(items)))
+        bases = sorted({it.get("base") for it in items if it.get("base")})
+        if bases:
+            self._cmd("SADD", self.key + ":bases", *bases)
+        return len(items)
+
+    def take(self, n, base=None):
+        n = max(0, int(n))
+        if n == 0:
+            return []
+        if not base:
+            out = []
+            for _ in range(n):
+                raw = self._cmd("RPOP", self.key)
+                if raw is None:
+                    break
+                try:
+                    out.append(json.loads(raw))
+                except Exception:
+                    continue
+            return out
+        # Base-scoped claim: scan oldest-first and remove matches, instead of
+        # discarding non-matching identities.
+        raw = self._cmd("LRANGE", self.key, 0, -1) or []
+        out, removed = [], []
+        for s in reversed(raw):
+            try:
+                it = json.loads(s)
+            except Exception:
+                continue
+            if it.get("base") == base:
+                out.append(it)
+                removed.append(s)
+                if len(out) >= n:
+                    break
+        for s in removed:
+            self._cmd("LREM", self.key, -1, s)
+        return out
+
+    def peek(self, limit, base=None):
+        raw = self._cmd("LRANGE", self.key, 0, max(0, int(limit) - 1)) or []
+        out = []
+        for s in raw:
+            try:
+                it = json.loads(s)
+            except Exception:
+                continue
+            if base and it.get("base") != base:
+                continue
+            out.append(it)
+        return out
+
+    def bases(self):
+        raw = self._cmd("SMEMBERS", self.key + ":bases") or []
+        return sorted(str(b) for b in raw if b)
+
+    def total(self):
         try:
-            with open(path, "r") as f:
-                return int(f.read().strip())
+            return int(self._cmd("GET", self.key + ":received") or 0)
+        except Exception:
+            return 0
+
+    def __len__(self):
+        try:
+            return int(self._cmd("LLEN", self.key) or 0)
         except Exception:
             return 0
 
 
-def _file_lines(path):
+def make_store():
+    url = os.environ.get("UPSTASH_REDIS_REST_URL")
+    tok = os.environ.get("UPSTASH_REDIS_REST_TOKEN")
+    if url and tok:
+        return UpstashStore(url, tok)
+    return MemoryStore()
+
+
+STORE = make_store()
+
+
+# ── helpers ────────────────────────────────────────────────────────────────
+def authorized(headers, query):
+    if not TOKEN:
+        return True
+    auth = (headers.get("authorization", "") or "")
+    if auth.lower().startswith("bearer "):
+        if hmac.compare_digest(auth[7:].strip(), TOKEN):
+            return True
+    if hmac.compare_digest(headers.get("x-api-token", "") or "", TOKEN):
+        return True
+    q = query.get("token")
+    if isinstance(q, (list, tuple)):
+        q = q[0] if q else ""
+    return bool(q) and hmac.compare_digest(str(q), TOKEN)
+
+
+def _one(query, name, default=None):
+    v = query.get(name, default)
+    if isinstance(v, (list, tuple)):
+        return v[0] if v else default
+    return v if v is not None else default
+
+
+def _qint(query, name, default, lo, hi):
     try:
-        with open(path, "r") as f:
-            return sum(1 for _ in f)
-    except Exception:
-        return 0
+        v = int(_one(query, name, default))
+    except (TypeError, ValueError):
+        v = default
+    return max(lo, min(hi, v))
 
 
-def _tail_lines(path, n=20):
-    """Return the last n non-empty lines of a file (newest last)."""
+def _json(status, obj):
+    body = json.dumps(obj, indent=2, default=str).encode("utf-8")
+    return status, {"content-type": "application/json; charset=utf-8",
+                    "cache-control": "no-store"}, body
+
+
+def _read_file(name):
+    for cand in (os.path.join(HERE, name),
+                 os.path.join(HERE, "public", name)):
+        try:
+            with open(cand, "rb") as f:
+                return f.read()
+        except OSError:
+            continue
+    return None
+
+
+def _load_body(body):
+    if not body:
+        return {}
     try:
-        with open(path, "r") as f:
-            lines = [ln.rstrip("\n") for ln in f if ln.strip()]
-        return lines[-n:]
-    except Exception:
-        return []
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError("invalid JSON body")
 
 
-# ── token normalization ──────────────────────────────────────────────────────
-# A token belongs to a sticky proxy. Clients may pass the raw line
-# (`host:port:user:pass` or a URL) or the sticky URL; we key on the provider
-# root so lookup is stable.
-_PROXY_URL_RE = re.compile(r"^(https?://)([^:@/]+?):([^@/]+)@([^:/]+):(\d+)$")
+def _clean(items):
+    return [it for it in items
+            if isinstance(it, dict) and (it.get("key") or it.get("base"))]
 
 
-def _norm_proxy(p):
-    p = (p or "").strip()
-    if not p:
-        return None
-    m = _PROXY_URL_RE.match(p)
-    if m:
-        return p
-    m = re.match(r"^([^:]+):(\d+):([^:]+):(.+)$", p)
-    if m:
-        host, port, user, pw = m.groups()
-        return "http://%s:%s@%s:%s" % (user, pw, host, port)
-    return p
+def _sse(event, obj):
+    return "event: %s\ndata: %s\n\n" % (event, json.dumps(obj, default=str))
 
 
-def _base_key(p):
-    """Strip the sticky `-sessid-<id>`/`-sess-<id>` tag for grouping."""
-    p = _norm_proxy(p) or ""
-    m = _PROXY_URL_RE.match(p)
-    if not m:
-        return p
-    scheme, user, _pw, host, port = m.groups()
-    user = re.sub(r"-(?:session|sess(?:id)?)-[^-]+$", "", user)
-    return "%s%s@%s:%s" % (scheme, user, host, port)
+# ── endpoint logic ─────────────────────────────────────────────────────────
+def _service_map():
+    return {
+        "service": "fp_forge",
+        "mode": "dashboard-only",
+        "build": "fp-forge",
+        "dashboard": "/",
+        "store": STORE.kind,
+        "endpoints": {
+            "GET /": "HTML dashboard (public shell)",
+            "GET /ui.css": "dashboard stylesheet (public)",
+            "GET /api/info": "this JSON service map",
+            "GET /api/health": "build, uptime, queue/pool stats",
+            "GET /api/bases": "base keys present in the queue",
+            "POST /api/send": "generator pushes identities (token required)",
+            "GET /api/fingerprints?limit=&base=": "peek queued identities",
+            "GET|POST /api/fingerprint?count=&base=": "claim identities",
+            "GET /api/stream?count=&interval=&base=": "SSE recent identities",
+        },
+    }
 
 
-_lock = threading.Lock()
-# proxy_base -> deque of {proxy, tc, token, ts}
-_token_queues = {}
-_token_seen = set()
-_stats = {
-    "received": 0,
-    "served": 0,
-    "expired": 0,
-    "duplicates": 0,
-    "flushed": 0,
-    "start_time": time.time(),
-    "peak_queue": 0,
-    "last_received": None,
-    "last_served": None,
-}
+def _health():
+    bases = STORE.bases()
+    total = STORE.total()
+    queued = len(STORE)
+    return {
+        "ok": True,
+        "mode": "dashboard",
+        "build": "fp-forge",
+        "uptime_s": round(time.time() - START, 2),
+        "fingerprints_emitted": total,
+        "identity_pool": queued,
+        "received": {"total": total, "queued": queued},
+        "pool": {"bases": len(bases), "healthy": len(bases)},
+        "store": STORE.kind,
+        "auth": "token" if TOKEN else "none",
+    }
 
 
-def _write_expired(line):
-    _append_file(EXPIRED_FILE, line)
+def _bases(query):
+    bases = STORE.bases()
+    return {"count": len(bases), "bases": bases, "source": STORE.kind}
 
 
-def _write_served(line):
-    _append_file(SERVED_FILE, line)
+def _fingerprints(query):
+    limit = _qint(query, "limit", 100, 1, MAX_BATCH)
+    base = (_one(query, "base") or "").strip() or None
+    fps = STORE.peek(limit, base=base)
+    return {"count": len(fps), "limit": limit, "queued": len(STORE),
+            "fingerprints": fps, "source": STORE.kind}
 
 
-def _total_queue():
-    return sum(len(q) for q in _token_queues.values())
+def _claim(query, body):
+    obj = _load_body(body)
+    count = _qint(query, "count", 1, 1, MAX_BATCH)
+    base = (_one(query, "base") or "").strip() or None
+    if isinstance(obj, dict):
+        try:
+            count = max(1, min(int(obj.get("count", count)), MAX_BATCH))
+        except (TypeError, ValueError):
+            count = 1
+        base = (obj.get("base") or base or "").strip() or None
+    fps = STORE.take(count, base=base)
+    return {"count": len(fps), "fingerprints": fps, "queued": len(STORE),
+            "source": STORE.kind}
 
 
-def _purge_expired():
-    """Pop expired entries across all per-proxy queues."""
-    now = time.time()
-    expired = []
-    for base, q in list(_token_queues.items()):
-        while q and (now - q[0]["ts"]) > TOKEN_TTL:
-            e = q.popleft()
-            _token_seen.discard(e["token"])
-            expired.append("%s|%s|%s" % (e["proxy"], e["tc"] or "", e["token"]))
-        if not q:
-            _token_queues.pop(base, None)
-    if expired:
-        _stats["expired"] += len(expired)
-    return expired
-
-
-def _cleanup_loop():
-    while True:
-        time.sleep(0.2)
-        with _lock:
-            expired = _purge_expired()
-        for line in expired:
-            _write_expired(line)
-
-
-_cleaner = threading.Thread(target=_cleanup_loop, daemon=True)
-_cleaner.start()
-
-
-def _parse_token_data(data):
-    """Accept either {proxy, token, acw_tc} or {line: 'proxy|tc|token'}."""
-    proxy = tc = token = None
-    if data.get("line"):
-        parts = str(data["line"]).split("|")
-        if len(parts) == 3:
-            proxy, tc, token = parts[0], parts[1], parts[2]
+def _send(body):
+    obj = _load_body(body)
+    if isinstance(obj, list):
+        items = obj
+    elif isinstance(obj, dict):
+        items = obj.get("fingerprints", obj.get("fps"))
+        if items is None:
+            items = obj.get("items", obj.get("batch"))
+        if items is None:
+            items = [obj] if ("key" in obj or "base" in obj) else []
     else:
-        proxy = data.get("proxy") or data.get("ip") or data.get("exit")
-        token = data.get("token")
-        tc = data.get("acw_tc") or data.get("tc")
-    proxy = _norm_proxy(proxy) if proxy else None
-    token = (token or "").strip()
-    tc = (tc or "").strip()
-    if not proxy or not token:
-        return None, None, None
-    return proxy, tc, token
+        items = []
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        raise ValueError("send expects a list of fingerprints")
+    if len(items) > MAX_BATCH:
+        raise ValueError("too many fingerprints (max %d)" % MAX_BATCH)
+    clean = _clean(items)
+    if not clean:
+        raise ValueError("no valid fingerprints in payload")
+    STORE.add(clean)
+    return {"ok": True, "received": len(clean), "queued": len(STORE),
+            "total": STORE.total()}
 
 
-@app.route("/api/save-token", methods=["POST"])
-def receive_token():
-    data = request.get_json(silent=True) or {}
-    proxy, tc, token = _parse_token_data(data)
-    if not proxy or len(token) < 20:
-        return jsonify({"error": "missing 'proxy'/'token' (or valid line)"}), 400
-
-    base = _base_key(proxy)
-    added = False
-    qsize = 0
-    total_recv = 0
-    with _lock:
-        if token not in _token_seen:
-            _token_seen.add(token)
-            _token_queues.setdefault(base, deque()).append(
-                {"proxy": proxy, "tc": tc, "token": token, "ts": time.time()})
-            _stats["received"] += 1
-            _stats["last_received"] = datetime.now().isoformat()
-            added = True
-            qsize = len(_token_queues[base])
-            total_recv = _stats["received"]
-            if _total_queue() > _stats["peak_queue"]:
-                _stats["peak_queue"] = _total_queue()
-        else:
-            _stats["duplicates"] += 1
-
-    if added:
-        _append_file(LIVE_FILE, "%d|%s|%s|%s" % (
-            int(time.time()), proxy, tc, token))
-        _write_count(RECEIVED_COUNT_FILE, total_recv)
-
-    return jsonify({
-        "status": "ok",
-        "added": added,
-        "proxy": proxy,
-        "queue_size": qsize,
-        "total_received": total_recv,
-    }), 200
+def dispatch(op, method, query, headers, body):
+    op = (op or "info").strip("/").lower()
+    if op in ("", "root", "index"):
+        data = _read_file("index.html")
+        if data is None:
+            return _json(500, {"error": "index.html missing"})
+        return 200, {"content-type": "text/html; charset=utf-8"}, data
+    if op in ("css", "ui.css"):
+        data = _read_file("ui.css")
+        if data is None:
+            return _json(500, {"error": "ui.css missing"})
+        return 200, {"content-type": "text/css; charset=utf-8"}, data
+    if op in ("favicon", "favicon.ico"):
+        return 204, {"content-type": "image/x-icon"}, b""
+    if not authorized(headers, query):
+        return _json(401, {"error": "unauthorized"})
+    try:
+        if op in ("info", "api"):
+            return _json(200, _service_map())
+        if op == "health":
+            return _json(200, _health())
+        if op == "bases":
+            return _json(200, _bases(query))
+        if op == "fingerprints":
+            return _json(200, _fingerprints(query))
+        if op in ("fingerprint", "claim"):
+            return _json(200, _claim(query, body))
+        if op == "send":
+            return _json(200, _send(body))
+        return _json(404, {"error": "not found", "op": op})
+    except ValueError as e:
+        return _json(400, {"error": str(e)})
+    except Exception as e:
+        return _json(500, {"error": "%s: %s" % (type(e).__name__,
+                                               str(e)[:300])})
 
 
-def _pop_token(proxy):
-    base = _base_key(proxy)
-    q = _token_queues.get(base)
-    if not q:
-        return None, 0, 0
-    entry = q.pop()
-    _token_seen.discard(entry["token"])
-    if not q:
-        _token_queues.pop(base, None)
-    return entry, len(_token_queues.get(base, [])), 0
+def stream_response(query, headers):
+    from fastapi.responses import PlainTextResponse, StreamingResponse
 
+    if not authorized(headers, query):
+        return PlainTextResponse('{"error":"unauthorized"}', status_code=401,
+                                 media_type="application/json")
 
-@app.route("/api/get-token", methods=["GET"])
-def get_token():
-    proxy = _norm_proxy(request.args.get("proxy") or request.args.get("ip"))
-    if not proxy:
-        return jsonify({"error": "missing 'proxy' param", "remaining": 0}), 400
+    base = (_one(query, "base") or "").strip() or None
+    count = _qint(query, "count", 0, 0, MAX_BATCH)
+    interval = max(0.0, float(_one(query, "interval", 0.5) or 0.0))
 
-    token = None
-    remaining = 0
-    age = 0
-    expired_lines = []
-    served_count = 0
-    with _lock:
-        expired_lines = _purge_expired()
-        entry, remaining, _ = _pop_token(proxy)
-        if entry:
-            token = entry["token"]
-            age = round(time.time() - entry["ts"], 1)
-            _stats["served"] += 1
-            served_count = _stats["served"]
-            _stats["last_served"] = datetime.now().isoformat()
-    for line in expired_lines:
-        _write_expired(line)
-    if token:
-        _write_served("%s|%s|%s" % (proxy, entry["tc"] or "", token))
-        _write_count(SERVED_COUNT_FILE, served_count)
-        return jsonify({
-            "token": token,
-            "acw_tc": entry["tc"] or "",
-            "proxy": proxy,
-            "remaining": remaining,
-            "age_seconds": age,
-        }), 200
-    return jsonify({"error": "no tokens for this proxy", "remaining": 0}), 404
-
-
-@app.route("/api/token/bulk", methods=["GET"])
-def get_tokens_bulk():
-    proxy = _norm_proxy(request.args.get("proxy") or request.args.get("ip"))
-    n = request.args.get("n", 1, type=int)
-    n = max(1, min(n, 100))
-    if not proxy:
-        return jsonify({"error": "missing 'proxy' param", "count": 0}), 400
-
-    tokens = []
-    served_count = 0
-    expired_lines = []
-    with _lock:
-        expired_lines = _purge_expired()
-        for _ in range(n):
-            entry, remaining, _ = _pop_token(proxy)
-            if not entry:
-                break
-            tokens.append({
-                "token": entry["token"],
-                "acw_tc": entry["tc"] or "",
-                "proxy": entry["proxy"],
-            })
-            _stats["served"] += 1
-        if tokens:
-            served_count = _stats["served"]
-            _stats["last_served"] = datetime.now().isoformat()
-    for line in expired_lines:
-        _write_expired(line)
-    for t in tokens:
-        _write_served("%s|%s|%s" % (t["proxy"], t["acw_tc"], t["token"]))
-    if tokens:
-        _write_count(SERVED_COUNT_FILE, served_count)
-
-    return jsonify({
-        "tokens": tokens,
-        "count": len(tokens),
-        "remaining": _total_queue(),
-    }), 200
-
-
-@app.route("/api/status", methods=["GET"])
-def status():
-    with _lock:
-        expired_lines = _purge_expired()
-        elapsed = time.time() - _stats["start_time"]
-        total_received = max(_stats["received"], _read_count(RECEIVED_COUNT_FILE))
-        total_served = max(_stats["served"], _read_count(SERVED_COUNT_FILE))
-        total_expired = max(_stats["expired"], _file_lines(EXPIRED_FILE))
-        rate = total_received / (elapsed / 60) if elapsed > 0 else 0
-
-        per_proxy = []
-        for base, q in sorted(_token_queues.items(), key=lambda kv: -len(kv[1])):
-            per_proxy.append({
-                "proxy": base,
-                "count": len(q),
-                "oldest_age": round(time.time() - q[0]["ts"], 1) if q else 0,
-            })
-
-        recent_tokens = []
-        # Persistent solved tokens (written on save): these always show up even
-        # after a token has been served or the server restarted. Line format:
-        #   <epoch>|<proxy>|<tc>|<token>
-        now = time.time()
-        for line in _tail_lines(LIVE_FILE, 20):
-            parts = line.split("|")
-            if len(parts) == 4:
-                try:
-                    ts = int(parts[0])
-                except ValueError:
-                    ts = now
-                recent_tokens.append({
-                    "proxy": _base_key(parts[1]),
-                    "token": (parts[3] or "")[:16] + "…",
-                    "age": round(max(0.0, now - ts), 1),
-                })
-        # Augment with whatever is still live in the queue (freshest first).
-        for base, q in _token_queues.items():
-            for item in list(q)[-3:]:
-                recent_tokens.append({
-                    "proxy": base,
-                    "token": item["token"][:16] + "…",
-                    "age": round(time.time() - item["ts"], 1),
-                })
-        # de-dup by token prefix, keep newest, newest-last
+    async def gen():
+        import asyncio
         seen = set()
-        dedup = []
-        for t in reversed(recent_tokens):
-            if t["token"] in seen:
-                continue
-            seen.add(t["token"])
-            dedup.append(t)
-        recent_tokens = dedup[-12:][::-1]
+        sent = 0
+        yield _sse("open", {"build": "fp-forge", "count": count,
+                            "base": base, "interval": interval,
+                            "store": STORE.kind})
+        while count == 0 or sent < count:
+            items = STORE.peek(200, base=base)
+            for fp in reversed(items):
+                sig = (fp.get("key"), tuple(fp.get("sig_order") or ()),
+                       fp.get("user_agent"))
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                sent += 1
+                yield _sse("fingerprint", {"seq": sent, "fingerprint": fp})
+                if count and sent >= count:
+                    break
+            if len(seen) > 5000:
+                seen.clear()
+            if count and sent >= count:
+                break
+            await asyncio.sleep(interval)
+        yield _sse("done", {"emitted": sent, "queued": len(STORE)})
 
-        result = jsonify({
-            "queue_size": _total_queue(),
-            "per_proxy": per_proxy,
-            "total_received": total_received,
-            "total_served": total_served,
-            "total_expired": total_expired,
-            "total_duplicates": _stats["duplicates"],
-            "total_flushed": _stats["flushed"],
-            "peak_queue": _stats["peak_queue"],
-            "uptime_seconds": round(elapsed, 1),
-            "tokens_per_minute": round(rate, 2),
-            "token_ttl_seconds": TOKEN_TTL,
-            "last_received": _stats["last_received"],
-            "last_served": _stats["last_served"],
-            "recent_tokens": recent_tokens,
-        }), 200
-    for line in expired_lines:
-        _write_expired(line)
-    return result
-
-
-@app.route("/api/tokens", methods=["DELETE"])
-def flush_tokens():
-    removed = 0
-    with _lock:
-        for base, q in list(_token_queues.items()):
-            removed += len(q)
-            _token_queues.pop(base, None)
-        _stats["flushed"] += removed
-    return jsonify({"status": "flushed", "removed": removed}), 200
+    return StreamingResponse(
+        gen(), media_type="text/event-stream",
+        headers={"cache-control": "no-cache, no-store",
+                 "x-accel-buffering": "no"})
 
 
-@app.route("/api/tokens/count", methods=["GET"])
-def token_count():
-    with _lock:
-        return jsonify({
-            "queue_size": _total_queue(),
-            "total_received": max(_stats["received"], _read_count(RECEIVED_COUNT_FILE)),
-            "total_served": max(_stats["served"], _read_count(SERVED_COUNT_FILE)),
-        }), 200
+# ── FastAPI app (Vercel entrypoint = `app`) ────────────────────────────────
+app = FastAPI(title="FP//FORGE", docs_url=None, redoc_url=None,
+              openapi_url=None)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+_STATIC = {"": "index", "dashboard": "index", "index.html": "index",
+           "ui.css": "css", "css": "css", "fingerprint_ui.css": "css",
+           "favicon.ico": "favicon", "favicon": "favicon"}
 
 
-@app.route("/", methods=["GET"])
-def dashboard():
-    return render_template("dashboard.html")
+def _op_for(raw):
+    raw = (raw or "").strip("/")
+    if raw in _STATIC:
+        return _STATIC[raw]
+    if raw == "api":
+        return "info"
+    if raw.startswith("api/"):
+        raw = raw[4:]
+    return raw or "info"
 
 
-@app.route("/<path:filename>")
-def serve_static(filename):
-    return send_from_directory(".", filename)
+@app.api_route("/{full_path:path}",
+               methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+async def broker(full_path: str, request: Request):
+    op = _op_for(full_path)
+    query = dict(request.query_params)
+    headers = dict(request.headers)
+
+    if op == "stream":
+        return stream_response(query, headers)
+    if op in ("index", "css", "favicon"):
+        status, hdrs, data = dispatch(op, request.method, query, headers, b"")
+        return Response(content=data, status_code=status, headers=hdrs)
+
+    body = await request.body()
+    status, hdrs, data = dispatch(op, request.method, query, headers, body)
+    return Response(content=data, status_code=status, headers=hdrs)
 
 
-@app.route("/health", methods=["GET"])
-def health():
-    with _lock:
-        return jsonify({
-            "ok": True,
-            "uptime": round(time.time() - _stats["start_time"], 1),
-            "queue_size": _total_queue(),
-            "total_received": max(_stats["received"], _read_count(RECEIVED_COUNT_FILE)),
-        })
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=5050)
-    parser.add_argument("--ttl", type=int, default=DEFAULT_TTL)
-    args = parser.parse_args()
-
-    TOKEN_TTL = args.ttl
-
-    print(f"""
-[ acw_sc__v2 Token Server v3.0 ]
-  Token Dir : {TOKEN_DIR}
-  Live      : {LIVE_FILE}
-  Expired   : {EXPIRED_FILE}
-  Port      : {args.port}
-  TTL       : {args.ttl}s (proxy-bound, measured ceiling ~600s)
-  URL       : http://{args.host}:{args.port}
-""")
-
-    app.run(host=args.host, port=args.port, debug=False, threaded=True)
+if __name__ == "__main__":  # pragma: no cover - local convenience
+    import uvicorn
+    uvicorn.run(app, host=os.environ.get("FP_HOST", "127.0.0.1"),
+                port=int(os.environ.get("FP_PORT", "8796")))
