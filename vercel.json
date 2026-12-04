@@ -2,7 +2,8 @@
   "builds": [
     {
       "src": "server.py",
-      "use": "@vercel/python"
+      "use": "@vercel/python",
+      "config": { "includeFiles": ["index.html", "ui.css"] }
     }
   ],
   "routes": [
