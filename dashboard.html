@@ -49,7 +49,7 @@
     </article>
     <article class="tile tile-pool">
       <span class="tile-label">Bases queued</span>
-      <strong class="tile-value" id="statPool">0 / 0</strong>
+      <strong class="tile-value" id="statPool">0</strong>
       <span class="tile-hint" id="statPoolHint">distinct base keys</span>
     </article>
     <article class="tile tile-topo">
@@ -308,7 +308,7 @@ async function loadBases() {
     state.healthy = new Set(healthy.bases || []);
     const sel = $("#baseSelect");
     const current = sel.value;
-    sel.innerHTML = '<option value="">— whole pool (round-robin) —</option>' +
+    sel.innerHTML = '<option value="">— any base —</option>' +
       state.bases.map((b) =>
         `<option value="${esc(b)}">${esc(b)}</option>`).join("");
     if (state.bases.includes(current)) sel.value = current;
