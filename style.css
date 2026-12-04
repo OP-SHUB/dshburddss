@@ -638,7 +638,8 @@ option { background: #0b1420; }
 
 /* ── responsive ───────────────────────────────────────────────────── */
 @media (max-width: 1080px) {
-  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* Four tiles: 2x2 keeps the row balanced instead of leaving one orphan. */
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 920px) {
   .grid { grid-template-columns: 1fr; }
