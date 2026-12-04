@@ -13,6 +13,17 @@ A separate generator (`fingerprint_gen.py --send-url .../api/send`) pushes
 fresh identities here; this process stores them FIFO and hands them to
 vmbackup / the bot via `/api/fingerprint`. No account checking here.
 
+Run it (Render ignores `vercel.json`, so use one of these):
+
+    python server.py                          # binds 0.0.0.0:8796
+    PORT=10000 python server.py               # Render / any PaaS
+    uvicorn server:app --host 0.0.0.0 --port $PORT
+
+On Render: root directory = this folder, build = `pip install -r
+requirements.txt`, start = `python server.py`. Set `FP_SERVER_TOKEN` to
+protect the API and `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`
+so every instance shares one queue.
+
 Routes (both `/api/...` and bare aliases work):
 
     GET  /                 dashboard shell (public)
@@ -495,7 +506,12 @@ async def broker(full_path: str, request: Request):
     return Response(content=data, status_code=status, headers=hdrs)
 
 
-if __name__ == "__main__":  # pragma: no cover - local convenience
+if __name__ == "__main__":  # pragma: no cover - local/Render entrypoint
+    # Render (and most PaaS hosts) inject $PORT and require binding 0.0.0.0.
+    # Locally this still works: defaults to 0.0.0.0:8796.
     import uvicorn
-    uvicorn.run(app, host=os.environ.get("FP_HOST", "127.0.0.1"),
-                port=int(os.environ.get("FP_PORT", "8796")))
+
+    host = (os.environ.get("FP_HOST") or "0.0.0.0").strip()
+    port = int(os.environ.get("PORT") or os.environ.get("FP_PORT") or "8796")
+    print("[fp_forge] listening on http://%s:%d" % (host, port), flush=True)
+    uvicorn.run(app, host=host, port=port, log_level="info")
